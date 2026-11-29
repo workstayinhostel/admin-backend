@@ -324,12 +324,107 @@ const visitQuery = (queryParams) => {
   return query;
 };
 
+const NEPAL_TIMEZONE = 'Asia/Kathmandu';
+
+const getVisitTimestamp = (visit) => visit.createdAt || visit.eventTimestamp || visit.hourBucket || null;
+
+const formatNepalVisitTime = (date) => {
+  if (!date) return null;
+  const value = new Date(date);
+  if (Number.isNaN(value.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: NEPAL_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(value);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}:${values.second}+05:45`;
+};
+
+const relativeLabel = (date) => {
+  if (!date) return null;
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
+  if (seconds < 60) return 'Just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`;
+  const months = Math.floor(days / 30);
+  return `${months} month${months === 1 ? '' : 's'} ago`;
+};
+
 exports.listVisits = async (req, res) => {
-  try { const { page, limit, skip } = pagination(req.query); const query = visitQuery(req.query); const [data, total] = await Promise.all([Visit.find(query).select('-identifier -userAgent').sort({ eventTimestamp: -1, createdAt: -1 }).skip(skip).limit(limit).populate('userId', 'firstName lastName email role'), Visit.countDocuments(query)]); respondList(res, 'Visits fetched successfully', data, page, limit, total); } catch (error) { res.status(500).json({ success: false, message: 'Error fetching visits' }); }
+  try {
+    const { page, limit, skip } = pagination(req.query);
+    const query = visitQuery(req.query);
+    const [data, total] = await Promise.all([
+      Visit.find(query).select('-identifier -userAgent').sort({ createdAt: -1, eventTimestamp: -1, hourBucket: -1 }).skip(skip).limit(limit).populate('userId', 'firstName lastName email role'),
+      Visit.countDocuments(query)
+    ]);
+    const formatted = data.map((item) => {
+      const visit = item.toObject();
+      const effectiveTimestamp = getVisitTimestamp(visit);
+      return {
+        ...visit,
+        effectiveTimestamp,
+        timestamp: effectiveTimestamp,
+        nepalTimestamp: formatNepalVisitTime(effectiveTimestamp),
+        relativeTime: relativeLabel(effectiveTimestamp),
+        timezone: NEPAL_TIMEZONE,
+        utcOffset: '+05:45'
+      };
+    });
+    respondList(res, 'Visits fetched successfully', formatted, page, limit, total);
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Error fetching visits' });
+  }
 };
 
 exports.getVisitSummary = async (req, res) => {
-  try { const match = visitQuery(req.query); const data = await Visit.aggregate([{ $match: match }, { $group: { _id: { day: { $dateToString: { format: '%Y-%m-%d', date: '$hourBucket' } }, appName: '$appName', deviceType: '$deviceType', locationType: '$locationType', event: { $ifNull: ['$event', '$eventType'] }, authState: '$authState' }, visits: { $sum: 1 }, uniqueIdentifiers: { $addToSet: '$visitKey' } } }, { $project: { _id: 0, day: '$_id.day', appName: '$_id.appName', deviceType: '$_id.deviceType', locationType: '$_id.locationType', event: '$_id.event', authState: '$_id.authState', visits: 1, uniqueVisits: { $size: '$uniqueIdentifiers' } } }, { $sort: { day: -1 } }]); res.json({ success: true, data }); } catch (error) { res.status(500).json({ success: false, message: 'Error fetching visit summary' }); }
+  try {
+    const match = visitQuery(req.query);
+    const data = await Visit.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: {
+            day: { $dateToString: { format: '%Y-%m-%d', date: { $ifNull: ['$createdAt', '$hourBucket'] }, timezone: NEPAL_TIMEZONE } },
+            appName: '$appName',
+            deviceType: '$deviceType',
+            locationType: '$locationType',
+            event: { $ifNull: ['$event', '$eventType'] },
+            authState: '$authState'
+          },
+          visits: { $sum: 1 },
+          uniqueIdentifiers: { $addToSet: '$visitKey' }
+        }
+      },
+      {
+        $project: {
+          _id: 0,
+          day: '$_id.day',
+          appName: '$_id.appName',
+          deviceType: '$_id.deviceType',
+          locationType: '$_id.locationType',
+          event: '$_id.event',
+          authState: '$_id.authState',
+          visits: 1,
+          uniqueVisits: { $size: '$uniqueIdentifiers' }
+        }
+      },
+      { $sort: { day: -1 } }
+    ]);
+    res.json({ success: true, timezone: NEPAL_TIMEZONE, utcOffset: '+05:45', data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Error fetching visit summary' });
+  }
 };
 
 exports.getVisit = async (req, res) => { try { const data = await getById(Visit, req.params.id, res, { path: 'userId', select: supportUserFields }); if (data) res.json({ success: true, data }); } catch (error) { res.status(500).json({ success: false, message: 'Error fetching visit' }); } };
