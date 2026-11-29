@@ -76,10 +76,9 @@ const getPeriod = (range) => {
 };
 
 const eventValue = { $toLower: { $ifNull: ['$event', { $ifNull: ['$eventType', ''] }] } };
-const eventTime = { $ifNull: ['$createdAt', '$hourBucket'] };
-// createdAt is the server-recorded receipt time. Client eventTimestamp/hourBucket values
-// can be stale or bucketed, so use createdAt for activity and relative-time reporting.
-const visitTimestamp = { $ifNull: ['$createdAt', { $ifNull: ['$eventTimestamp', '$hourBucket'] }] };
+const eventTime = { $ifNull: ['$updatedAt', { $ifNull: ['$createdAt', '$hourBucket'] }] };
+// Visits may be refreshed within the same hour bucket; updatedAt records the latest server receipt.
+const visitTimestamp = eventTime;
 const isVisit = { $in: [eventValue, ['page_visit', 'app_visit']] };
 const isHeartbeat = { $in: [eventValue, ['page_heartbeat', 'app_heartbeat']] };
 const operatingSystem = { $toLower: { $ifNull: ['$operatingSystem', ''] } };

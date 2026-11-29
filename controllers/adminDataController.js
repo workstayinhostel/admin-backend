@@ -320,19 +320,19 @@ const visitQuery = (queryParams) => {
   if (queryParams.event) query.$or = [{ event: queryParams.event }, { eventType: queryParams.event }];
   if (queryParams.device) query.deviceType = queryParams.device;
   if (queryParams.user && mongoose.isValidObjectId(queryParams.user)) query.userId = queryParams.user;
-  addDateRange(query, 'eventTimestamp', queryParams.from, queryParams.to);
+  addDateRange(query, 'updatedAt', queryParams.from, queryParams.to);
   return query;
 };
 
 const NEPAL_TIMEZONE = 'Asia/Kathmandu';
 
-const getVisitTimestamp = (visit) => visit.createdAt || visit.eventTimestamp || visit.hourBucket || null;
+const getVisitTimestamp = (visit) => visit.updatedAt || visit.createdAt || visit.eventTimestamp || visit.hourBucket || null;
 
 const formatNepalVisitTime = (date) => {
   if (!date) return null;
   const value = new Date(date);
   if (Number.isNaN(value.getTime())) return null;
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: NEPAL_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
@@ -343,12 +343,14 @@ const formatNepalVisitTime = (date) => {
     hourCycle: 'h23'
   }).formatToParts(value);
   const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}:${values.second}+05:45`;
+  return `${values.day}/${values.month}/${values.year}, ${values.hour}:${values.minute}:${values.second}`;
 };
 
 const relativeLabel = (date) => {
   if (!date) return null;
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
+  const timestamp = new Date(date).getTime();
+  if (Number.isNaN(timestamp)) return null;
+  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (seconds < 60) return 'Just now';
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
@@ -365,20 +367,26 @@ exports.listVisits = async (req, res) => {
     const { page, limit, skip } = pagination(req.query);
     const query = visitQuery(req.query);
     const [data, total] = await Promise.all([
-      Visit.find(query).select('-identifier -userAgent').sort({ createdAt: -1, eventTimestamp: -1, hourBucket: -1 }).skip(skip).limit(limit).populate('userId', 'firstName lastName email role'),
+      Visit.find(query).sort({ updatedAt: -1, createdAt: -1, eventTimestamp: -1 }).skip(skip).limit(limit),
       Visit.countDocuments(query)
     ]);
     const formatted = data.map((item) => {
       const visit = item.toObject();
       const effectiveTimestamp = getVisitTimestamp(visit);
       return {
-        ...visit,
-        effectiveTimestamp,
-        timestamp: effectiveTimestamp,
-        nepalTimestamp: formatNepalVisitTime(effectiveTimestamp),
-        relativeTime: relativeLabel(effectiveTimestamp),
-        timezone: NEPAL_TIMEZONE,
-        utcOffset: '+05:45'
+        appName: visit.appName || 'Unknown',
+        event: visit.event || visit.eventType || 'Unknown',
+        deviceType: visit.deviceType || 'unknown',
+        authState: visit.authState || 'Unknown',
+        visitedAt: relativeLabel(effectiveTimestamp),
+        visitedAtExact: formatNepalVisitTime(effectiveTimestamp),
+        visitKey: visit.visitKey,
+        operatingSystem: visit.operatingSystem || 'Unknown',
+        page: visit.pagePath || visit.path || '/',
+        pageTitle: visit.pageTitle || '',
+        platform: visit.platform || 'Unknown',
+        pageUrl: visit.pageUrl || '',
+        sessionId: visit.sessionId || ''
       };
     });
     respondList(res, 'Visits fetched successfully', formatted, page, limit, total);
@@ -395,7 +403,7 @@ exports.getVisitSummary = async (req, res) => {
       {
         $group: {
           _id: {
-            day: { $dateToString: { format: '%Y-%m-%d', date: { $ifNull: ['$createdAt', '$hourBucket'] }, timezone: NEPAL_TIMEZONE } },
+            day: { $dateToString: { format: '%Y-%m-%d', date: { $ifNull: ['$updatedAt', { $ifNull: ['$createdAt', '$hourBucket'] }] }, timezone: NEPAL_TIMEZONE } },
             appName: '$appName',
             deviceType: '$deviceType',
             locationType: '$locationType',
